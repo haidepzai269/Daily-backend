@@ -1,0 +1,22 @@
+# Binaries
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+bin/
+obj/
+
+# Environment files
+.env
+.env.*
+
+# Dependencies
+vendor/
+
+# IDEs
+.vscode/
+.idea/
+
+# Logs
+*.log
