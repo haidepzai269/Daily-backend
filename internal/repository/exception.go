@@ -110,3 +110,21 @@ func FindApprovedException(userID, date string) (*model.Exception, error) {
 	}
 	return &ex, nil
 }
+
+func ListApprovedExceptionsForDate(date string) (map[string]bool, error) {
+	query := `SELECT user_id FROM exceptions WHERE exception_date = $1 AND status = 'approved' AND deleted_at IS NULL`
+	rows, err := DB.Query(context.Background(), query, date)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	exempted := make(map[string]bool)
+	for rows.Next() {
+		var userID string
+		if err := rows.Scan(&userID); err == nil {
+			exempted[userID] = true
+		}
+	}
+	return exempted, nil
+}

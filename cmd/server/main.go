@@ -43,9 +43,13 @@ func main() {
 
 	// Start WebSocket Hub
 	go handler.WSHub.Run()
+	// Start SSE Broker
+	go handler.DashboardBroker.Start()
 
 	// Start Cleanup Cronjob
 	worker.StartCleanupCron()
+	// Start Report Worker (v3.0 logic)
+	worker.StartReportWorker()
 
 	r := gin.Default()
 
@@ -94,6 +98,8 @@ func main() {
 		reportGroup.Use(middleware.RequireAuth())
 		{
 			reportGroup.POST("", handler.SubmitReport)
+			reportGroup.PATCH("/today", handler.UpdateTodayTasks)
+			reportGroup.GET("/today-status", handler.GetTodayStatus)
 			reportGroup.GET("/dashboard", handler.GetDashboardData)
 			reportGroup.GET("/me", handler.GetMyReports)
 		}
@@ -106,6 +112,7 @@ func main() {
 		}
 
 		api.GET("/ws", handler.HandleWebSocket)
+		api.GET("/sse", handler.DashboardBroker.HandleSSE)
 
 		penaltyGroup := api.Group("/penalties")
 		penaltyGroup.Use(middleware.RequireAuth())

@@ -42,7 +42,13 @@ func CloseDB() {
 
 func GetDBTime() (time.Time, error) {
 	var dbTime time.Time
-	// Fetch current time at Ho Chi Minh timezone
-	err := DB.QueryRow(context.Background(), "SELECT current_timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh'").Scan(&dbTime)
-	return dbTime, err
+	// 1. Fetch current timestamp from DB (Neon)
+	err := DB.QueryRow(context.Background(), "SELECT current_timestamp").Scan(&dbTime)
+	if err != nil {
+		return time.Time{}, err
+	}
+
+	// 2. Explicitly convert to Vietnam Time (UTC+7)
+	loc, _ := time.LoadLocation("Asia/Ho_Chi_Minh")
+	return dbTime.In(loc), nil
 }

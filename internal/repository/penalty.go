@@ -6,10 +6,10 @@ import (
 	"dailyreport/internal/model"
 )
 
-func CreatePenalty(userID, reportID string, amount float64, penaltyDate string, reason string) (*model.Penalty, error) {
+func CreatePenalty(userID, reportID string, amount float64, penaltyDate string, reason string, pType string) (*model.Penalty, error) {
 	query := `
-		INSERT INTO penalties (user_id, report_id, amount, penalty_date, reason)
-		VALUES ($1, $2, $3, $4, $5)
+		INSERT INTO penalties (user_id, report_id, amount, penalty_date, reason, penalty_type)
+		VALUES ($1, $2, $3, $4, $5, $6)
 		RETURNING id, is_waived, created_at, updated_at
 	`
 	
@@ -19,9 +19,10 @@ func CreatePenalty(userID, reportID string, amount float64, penaltyDate string, 
 		Amount:      amount,
 		PenaltyDate: penaltyDate,
 		Reason:      reason,
+		PenaltyType: pType,
 	}
 
-	err := DB.QueryRow(context.Background(), query, userID, reportID, amount, penaltyDate, reason).Scan(
+	err := DB.QueryRow(context.Background(), query, userID, reportID, amount, penaltyDate, reason, pType).Scan(
 		&penalty.ID, &penalty.IsWaived, &penalty.CreatedAt, &penalty.UpdatedAt,
 	)
 	if err != nil {

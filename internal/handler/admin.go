@@ -29,7 +29,7 @@ func GetAdminDashboardData(c *gin.Context) {
 	}
 	serverDate := now.Format("2006-01-02")
 
-	total, onTime, late, err := repository.GetAdminTodayStats(serverDate)
+	total, onTime, late, absent, err := repository.GetAdminTodayStats(serverDate)
 	if err != nil {
 		log.Printf("Error fetching admin stats: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": gin.H{"message": "Failed to fetch stats"}})
@@ -55,6 +55,7 @@ func GetAdminDashboardData(c *gin.Context) {
 				"total":   total,
 				"onTime":  onTime,
 				"late":    late,
+				"absent":  absent,
 			},
 			"reports": reports,
 		},

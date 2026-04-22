@@ -91,3 +91,23 @@ func UpdateUser(id string, fullName string, departmentID string, role string) er
 	return err
 }
 
+func ListActiveEmployees() ([]model.User, error) {
+	query := `SELECT id, full_name FROM users WHERE role = 'employee' AND is_active = true AND deleted_at IS NULL`
+	rows, err := DB.Query(context.Background(), query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var users []model.User
+	for rows.Next() {
+		var u model.User
+		err := rows.Scan(&u.ID, &u.FullName)
+		if err != nil {
+			return nil, err
+		}
+		users = append(users, u)
+	}
+	return users, nil
+}
+

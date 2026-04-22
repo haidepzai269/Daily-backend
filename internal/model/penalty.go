@@ -9,6 +9,7 @@ type Penalty struct {
 	ReportID     string     `json:"report_id"`
 	Amount       float64    `json:"amount"`
 	PenaltyDate  string     `json:"penalty_date"`
+	PenaltyType  string     `json:"penalty_type"` // late_submit, absent
 	Reason       string     `json:"reason"`
 	IsWaived     bool       `json:"is_waived"`
 	WaivedBy     *string    `json:"waived_by"`

@@ -32,6 +32,8 @@ func main() {
 	migrationFiles := []string{
 		"migrations/003_add_deleted_at.sql",
 		"migrations/004_add_employees.sql",
+		"migrations/005_upgrade_v3_logic.sql",
+		"migrations/006_add_test_employee.sql",
 	}
 
 	for _, file := range migrationFiles {

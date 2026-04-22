@@ -16,6 +16,81 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+func getDeadline() (int, int) {
+	deadlineHour := 9
+	deadlineMinute := 0
+	deadlineTimeStr := os.Getenv("DEADLINE_TIME")
+	if deadlineTimeStr != "" {
+		fmt.Sscanf(deadlineTimeStr, "%d:%d", &deadlineHour, &deadlineMinute)
+	}
+	return deadlineHour, deadlineMinute
+}
+
+func GetTodayStatus(c *gin.Context) {
+	claims := c.MustGet("claims").(*auth.Claims)
+
+	now, _ := repository.GetDBTime()
+	if now.IsZero() {
+		now = timeutil.NowInVN()
+	}
+	today := now.Format("2006-01-02")
+	yesterday := now.AddDate(0, 0, -1).Format("2006-01-02")
+
+	res := model.TodayStatusResponse{
+		IsWeekend: now.Weekday() == time.Saturday || now.Weekday() == time.Sunday,
+		IsHoliday: false, // Placeholder for holiday check
+	}
+
+	// 1. Check Exception
+	ex, _ := repository.FindApprovedException(claims.UserID, today)
+	res.IsExceptionApproved = (ex != nil)
+
+	// 2. Check Submission
+	report, _ := repository.FindByUserDate(claims.UserID, today)
+	res.HasSubmitted = (report != nil)
+	res.CurrentReport = report
+
+	// 3. Determine Phase
+	deadlineHour, deadlineMinute := getDeadline()
+
+	// Use a mock date for comparison to check if current time is after deadline
+	deadline := time.Date(now.Year(), now.Month(), now.Day(), deadlineHour, deadlineMinute, 0, 0, now.Location())
+
+	if now.Before(deadline) {
+		res.FormPhase = "morning"
+	} else {
+		res.FormPhase = "afternoon"
+	}
+
+	// 4. Determine Permissions
+	if res.IsWeekend || res.IsHoliday || res.IsExceptionApproved {
+		res.CanSubmit = false
+		res.CanUpdate = false
+	} else {
+		res.CanSubmit = !res.HasSubmitted
+		res.CanUpdate = res.HasSubmitted && res.FormPhase == "afternoon"
+	}
+
+	// 5. Build Prefill (from Yesterday)
+	prefill, _ := repository.BuildPrefillTasks(claims.UserID, yesterday)
+	res.PrefillYesterday = prefill
+
+	// 6. Identify Unfinished Tasks
+	res.UnfinishedTasks = []model.Task{}
+	for _, t := range prefill {
+		if t.CompletionPct < 100 {
+			res.UnfinishedTasks = append(res.UnfinishedTasks, t)
+		}
+	}
+
+	// 7. Check Tomorrow
+	tomorrow := now.AddDate(0, 0, 1).Format("2006-01-02")
+	hasTomorrow, _ := repository.ExistsReportToday(claims.UserID, tomorrow)
+	res.CanPlanTomorrow = res.FormPhase == "afternoon" && !hasTomorrow
+
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": res})
+}
+
 func SubmitReport(c *gin.Context) {
 	claims := c.MustGet("claims").(*auth.Claims)
 	
@@ -25,22 +100,28 @@ func SubmitReport(c *gin.Context) {
 		return
 	}
 
-	// 1. Get Server-side Timestamp (DB time)
-	now, err := repository.GetDBTime()
-	if err != nil {
-		log.Printf("Failed to get DB time, falling back to local time: %v", err)
+	now, _ := repository.GetDBTime()
+	if now.IsZero() {
 		now = timeutil.NowInVN()
 	}
-	reportDate := now.Format("2006-01-02")
+	
+	reportDate := req.ReportDate
+	if reportDate == "" {
+		reportDate = now.Format("2006-01-02")
+	}
 
-	// 2. Check if already submitted today
-	exists, err := repository.ExistsReportToday(claims.UserID, reportDate)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": gin.H{"message": "Database error"}})
+	// 1. Check Weekend (Skip if planning for tomorrow and tomorrow is weekend, but usually people plan Friday for Monday)
+	// For simplicity, let's just check the reportDate's day
+	t, _ := time.Parse("2006-01-02", reportDate)
+	if t.Weekday() == time.Saturday || t.Weekday() == time.Sunday {
+		c.JSON(http.StatusForbidden, gin.H{"success": false, "error": gin.H{"message": "Ngày được chọn là cuối tuần, không cần nộp báo cáo", "code": "WEEKEND_NO_REPORT"}})
 		return
 	}
+
+	// 2. Check if already submitted
+	exists, _ := repository.ExistsReportToday(claims.UserID, reportDate)
 	if exists {
-		c.JSON(http.StatusConflict, gin.H{"success": false, "error": gin.H{"message": "Bạn đã nộp báo cáo ngày hôm nay rồi"}})
+		c.JSON(http.StatusConflict, gin.H{"success": false, "error": gin.H{"message": "Đã tồn tại báo cáo cho ngày " + reportDate}})
 		return
 	}
 
@@ -48,17 +129,13 @@ func SubmitReport(c *gin.Context) {
 	ex, _ := repository.FindApprovedException(claims.UserID, reportDate)
 	var status string
 	
-	// 4. Check Deadline
-	deadlineTimeStr := os.Getenv("DEADLINE_TIME")
-	deadlineHour := 9
-	deadlineMinute := 0
-	if deadlineTimeStr != "" {
-		fmt.Sscanf(deadlineTimeStr, "%d:%d", &deadlineHour, &deadlineMinute)
-	}
+	// 4. Check Deadline (Only apply if submitting for today)
+	deadlineHour, deadlineMinute := getDeadline()
 
+	today := now.Format("2006-01-02")
 	if ex != nil {
 		status = "exempt"
-	} else if timeutil.IsLate(now, deadlineHour, deadlineMinute) {
+	} else if reportDate == today && timeutil.IsLate(now, deadlineHour, deadlineMinute) {
 		status = "late"
 	} else {
 		status = "on_time"
@@ -75,30 +152,29 @@ func SubmitReport(c *gin.Context) {
 
 	// 6. Create Penalty if late
 	var penalty *model.Penalty
-	msg := "Đã nộp báo cáo đúng giờ"
-	if status == "exempt" {
-		msg = "Nộp muộn nhưng đã được miễn phạt (đã có đơn xin phép được duyệt)"
-	} else if status == "late" {
+	msg := "Đã nộp báo cáo thành công"
+	if status == "late" {
 		penaltyAmountStr := os.Getenv("PENALTY_AMOUNT")
 		penaltyAmount, _ := strconv.ParseFloat(penaltyAmountStr, 64)
 		if penaltyAmount == 0 {
-			penaltyAmount = 50000 // Default 50k
+			penaltyAmount = 50000
 		}
 		reason := fmt.Sprintf("Nộp báo cáo muộn lúc %s", now.Format("15:04:05"))
-		penalty, _ = repository.CreatePenalty(claims.UserID, report.ID, penaltyAmount, reportDate, reason)
-		msg = fmt.Sprintf("Nộp muộn, ghi nhận phạt %s VNĐ", penaltyAmountStr)
+		penalty, _ = repository.CreatePenalty(claims.UserID, report.ID, penaltyAmount, reportDate, reason, "late_submit")
+		msg = fmt.Sprintf("Nộp muộn, ghi nhận phạt %v VNĐ", penaltyAmount)
 	}
 
+	// Realtime broadcast
 	report.UserFullName = claims.FullName
 	WSHub.BroadcastToRole("admin", "new_report", report)
-	WSHub.SendToUser(claims.UserID, "report_submitted", report)
+	DashboardBroker.BroadcastJSON("stats_update", map[string]string{"date": reportDate})
+	WSHub.BroadcastToRole("admin", "stats_update", map[string]string{"date": reportDate})
+	WSHub.SendToUser(claims.UserID, "stats_update", map[string]string{"date": reportDate})
 
 	// Invalidate Caches
 	ctx := c.Request.Context()
 	repository.DeleteCache(ctx, fmt.Sprintf("cache:user:dashboard:%s", claims.UserID))
-	repository.DeleteCache(ctx, fmt.Sprintf("cache:user:reports:%s", claims.UserID))
 	repository.DeleteCache(ctx, "cache:admin:dashboard:today")
-	repository.DeleteCache(ctx, "cache:admin:reports:all")
 
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
@@ -110,6 +186,53 @@ func SubmitReport(c *gin.Context) {
 				"penalty": penalty,
 			},
 		},
+	})
+}
+
+func UpdateTodayTasks(c *gin.Context) {
+	claims := c.MustGet("claims").(*auth.Claims)
+	
+	var req model.UpdateTasksRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": gin.H{"message": "Invalid request data"}})
+		return
+	}
+
+	now, _ := repository.GetDBTime()
+	if now.IsZero() {
+		now = timeutil.NowInVN()
+	}
+	today := now.Format("2006-01-02")
+
+	// 1. Check Phase (Only afternoon allowed)
+	deadlineHour, deadlineMinute := getDeadline()
+	deadline := time.Date(now.Year(), now.Month(), now.Day(), deadlineHour, deadlineMinute, 0, 0, now.Location())
+	
+	if now.Before(deadline) {
+		c.JSON(http.StatusForbidden, gin.H{"success": false, "error": gin.H{"message": fmt.Sprintf("Chỉ được cập nhật tiến độ vào buổi chiều (sau %02d:%02d)", deadlineHour, deadlineMinute)}})
+		return
+	}
+
+	// 2. Find existing report
+	report, err := repository.FindByUserDate(claims.UserID, today)
+	if err != nil || report == nil {
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "error": gin.H{"message": "Bạn chưa nộp báo cáo sáng nay, không thể cập nhật tiến độ"}})
+		return
+	}
+
+	// 3. Update tasks
+	err = repository.UpdateTodayTasks(report.ID, req.TodayTasksUpdate, now)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": gin.H{"message": "Failed to update progress"}})
+		return
+	}
+
+	// Invalidate Caches
+	repository.DeleteCache(c.Request.Context(), fmt.Sprintf("cache:user:dashboard:%s", claims.UserID))
+
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "Đã cập nhật tiến độ công việc hôm nay",
 	})
 }
 func GetDashboardData(c *gin.Context) {

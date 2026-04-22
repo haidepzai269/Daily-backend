@@ -42,6 +42,17 @@ var WSHub = Hub{
 	unregister:   make(chan *Client),
 }
 
+func (h *Hub) BroadcastJSON(eventType string, data interface{}) {
+	payload, _ := json.Marshal(map[string]interface{}{
+		"type": eventType,
+		"data": data,
+	})
+	select {
+	case h.broadcast <- payload:
+	default:
+	}
+}
+
 func (h *Hub) Run() {
 	for {
 		select {
